@@ -140,7 +140,7 @@ def test_citizenship_required_forces_irrelevant(agent, monkeypatch):
     _patch_agent_sdk(monkeypatch, {"relevant": True, "reason": "Relevant but cleared",
                                    "citizenship_required": True})
     relevant, _reason, citizenship = asyncio.run(
-        agent.classify("SWE", "d", "SimpleOnsiteApply")
+        agent.classify("SWE", "Candidates must hold US citizenship.", "SimpleOnsiteApply")
     )
     assert relevant is False
     assert citizenship is True
