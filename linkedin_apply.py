@@ -1766,6 +1766,10 @@ async def _ask_llm(model: str, profile: dict, field: dict) -> FieldAnswer:
             f"\nUser profile:\n{json.dumps(profile, indent=2)}\n\n"
             "Answer this single form field. "
             "If radio/select, reply with exactly one of the listed options — always pick one, never leave blank. "
+            + ("This is a select-ALL-that-apply checkbox group: reply with a comma-separated list of "
+               "the listed options verbatim, only those the profile truthfully supports. "
+               if _is_multi_select(field) else "")
+            +
             "For Yes/No experience or skill questions, pick the truthful answer based on the profile, or 'No' as a safe default if unknown. "
             "For ANY numeric/years/experience text field, always reply with a number — never leave blank. "
             "For a 'years of <skill>' or 'how many years' question, reply with just a number "
@@ -1851,6 +1855,26 @@ def _radio_option_index(value, options: list) -> int | None:
                  if v == str(o).lower() or v in str(o).lower()), None)
 
 
+_MULTI_SELECT_HINTS = ("select all", "all that apply", "all that are relevant", "check all",
+                       "choose all", "mark all", "all options", "all of the")
+
+
+def _is_multi_select(field: dict) -> bool:
+    """A checkbox-group whose question asks for several answers ("Select all that
+    apply"), as opposed to the pick-one groups the newer UI also renders."""
+    if field.get("kind") != "checkbox-group":
+        return False
+    label = f"{field.get('label', '')}".lower()
+    return any(h in label for h in _MULTI_SELECT_HINTS)
+
+
+def _multi_option_indices(value, options: list) -> list[int]:
+    """Indices of the options a comma-separated multi-select answer names (exact,
+    case-insensitive; an unknown part is ignored)."""
+    wanted = {p.strip().lower() for p in str(value).split(",") if p.strip()}
+    return [i for i, o in enumerate(options) if str(o).strip().lower() in wanted]
+
+
 async def _resolve_field_value(
     store: AnswerStore | None, profile: dict, field: dict, model: str, company: str = "",
 ) -> tuple[str | None, str | None]:
@@ -1882,7 +1906,10 @@ async def _resolve_field_value(
     # rule answering a Yes/No radio with "Utah" / "United States" / "120000"
     # clicked nothing, so the step never advanced (5 auto-fails, 2026-10-05).
     if value is not None and kind in ("radio", "checkbox-group") and options:
-        if _radio_option_index(value, options) is None:
+        if _is_multi_select(field):
+            if not _multi_option_indices(value, options):
+                value = None
+        elif _radio_option_index(value, options) is None:
             value = None
     if value is not None:
         if store is not None and label:
@@ -2067,6 +2094,18 @@ async def _fill_field(page: Page, field: dict, value: str):
         elif kind == "radio":
             options = field.get("options", [])
             option_ids = field.get("option_ids", [])
+            if _is_multi_select(field):
+                # "Select all that apply": tick every option the answer lists
+                # (Cedar's required languages group stayed empty 2026-10-07).
+                idxs = [i for i in _multi_option_indices(value, options)
+                        if i < len(option_ids) and option_ids[i]]
+                if not idxs:
+                    return False
+                ok = True
+                for i in idxs:
+                    ok = await _click_checkbox_wrapper(
+                        page.locator(f'#{_css_id(option_ids[i])}').first) and ok
+                return ok
             matched = _radio_option_index(value, options)
             if matched is not None:
                 # Resolve the matched radio to a single-element locator, matching the
