@@ -2094,18 +2094,6 @@ async def _fill_field(page: Page, field: dict, value: str):
         elif kind == "radio":
             options = field.get("options", [])
             option_ids = field.get("option_ids", [])
-            if _is_multi_select(field):
-                # "Select all that apply": tick every option the answer lists
-                # (Cedar's required languages group stayed empty 2026-10-07).
-                idxs = [i for i in _multi_option_indices(value, options)
-                        if i < len(option_ids) and option_ids[i]]
-                if not idxs:
-                    return False
-                ok = True
-                for i in idxs:
-                    ok = await _click_checkbox_wrapper(
-                        page.locator(f'#{_css_id(option_ids[i])}').first) and ok
-                return ok
             matched = _radio_option_index(value, options)
             if matched is not None:
                 # Resolve the matched radio to a single-element locator, matching the
@@ -2245,6 +2233,18 @@ async def _fill_field(page: Page, field: dict, value: str):
             # Pick-one: tick only the option the answer names, never the others.
             options = field.get("options", [])
             option_ids = field.get("option_ids", [])
+            if _is_multi_select(field):
+                # "Select all that apply": tick every option the answer lists
+                # (Cedar's required languages group stayed empty 2026-10-07).
+                idxs = [i for i in _multi_option_indices(value, options)
+                        if i < len(option_ids) and option_ids[i]]
+                if not idxs:
+                    return False
+                ok = True
+                for i in idxs:
+                    ok = await _click_checkbox_wrapper(
+                        page.locator(f'#{_css_id(option_ids[i])}').first) and ok
+                return ok
             matched = _radio_option_index(value, options)
             if matched is None or matched >= len(option_ids) or not option_ids[matched]:
                 return False
