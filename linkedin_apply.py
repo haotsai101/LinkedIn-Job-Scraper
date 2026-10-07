@@ -722,6 +722,17 @@ def _kw_kind(kinds: tuple, *words: str) -> Callable[[str, str, dict], bool]:
     return lambda lbl, kind, p: kind in kinds and any(w in lbl for w in words)
 
 
+def _resolve_us_citizen(lbl: str, kind: str, profile: dict) -> str:
+    """The applicant is not a US citizen (OPT). "Citizen *or* authorized/permanent
+    resident" is satisfied by work authorization; any other citizen question is No
+    — "citizen *and* authorized" answered Yes was a false claim (Genius Match,
+    2026-10-07)."""
+    if " or " in lbl and any(w in lbl for w in ("authorized", "authorised", "permanent",
+                                                  "green card", "eligible")):
+        return "Yes"
+    return "No"
+
+
 def _const(value: "str | None") -> Callable[[str, str, dict], "str | None"]:
     """Resolver: always return ``value``."""
     return lambda lbl, kind, p: value
@@ -1020,6 +1031,13 @@ _PROFILE_VALUE_RULES: list[_ProfileRule] = [
     _ProfileRule("sponsorship",
                  _kw("sponsor", "sponsorship", "visa support", "work visa"),
                  _resolve_sponsor),
+    _ProfileRule("us_citizen",
+                 lambda lbl, kind, p: (
+                     kind in _CHOICE_KINDS
+                     and "citizen" not in str(p.get("work_authorization", "")).lower()
+                     and any(w in lbl for w in ("u.s. citizen", "us citizen", "united states citizen",
+                                                "citizen of the u", "are you a citizen"))),
+                 _resolve_us_citizen),
     _ProfileRule("authorized_to_work",
                  _kw("authorized to work", "legally authorized", "legal right to work", "eligible to work"),
                  _const("Yes")),
