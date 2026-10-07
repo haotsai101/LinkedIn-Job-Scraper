@@ -132,7 +132,7 @@ def test_agent_sdk_hard_failure_propagates_but_agent_still_usable(agent, monkeyp
 def test_structured_response_parsed_into_tuple(agent, monkeypatch):
     _patch_agent_sdk(monkeypatch, {"relevant": True, "reason": "Great fit",
                                    "citizenship_required": False})
-    out = asyncio.run(agent.classify("SWE", "d", "SimpleOnsiteApply"))
+    out = asyncio.run(agent.classify("SWE", "Candidates must hold US citizenship.", "SimpleOnsiteApply"))
     assert out == (True, "Great fit", False)
 
 
@@ -266,3 +266,17 @@ def re_search_classify_except_block(src: str) -> str | None:
         src, re.S,
     )
     return m.group(1) if m else None
+
+
+def test_llm_citizenship_flag_ignored_when_posting_never_mentions_it(agent, monkeypatch):
+    _patch_agent_sdk(monkeypatch, _agent_payload(citizenship_required=True))
+    relevant, _, citizenship = asyncio.run(
+        agent.classify("AI Data Engineer", "Build RAG pipelines on AWS.", "SimpleOnsiteApply"))
+    assert citizenship is False and relevant is True
+
+
+def test_llm_citizenship_flag_kept_when_posting_has_a_cue(agent, monkeypatch):
+    _patch_agent_sdk(monkeypatch, _agent_payload(citizenship_required=True))
+    _, _, citizenship = asyncio.run(
+        agent.classify("SWE", "Active Secret clearance needed.", "SimpleOnsiteApply"))
+    assert citizenship is True
