@@ -2335,7 +2335,26 @@ class EasyApplyFlow:
         if apply_kind != "easy":
             return "no_easy_apply"
 
+        # Past the daily cap the click opens the limit dialog instead of the form.
+        # Check now, before the step loop touches the page — it would otherwise type
+        # into LinkedIn's search box, navigate away, and lose the dialog.
+        await asyncio.sleep(1.5)
+        if await self._easy_apply_limit_reached():
+            print("  [EasyApply] LinkedIn daily Easy Apply limit reached")
+            return "limit_reached"
+
         return await self._process_all_steps()
+
+    async def _easy_apply_limit_reached(self) -> bool:
+        """True when LinkedIn shows its "You reached today's Easy Apply limit" dialog.
+
+        Matches on "Easy Apply limit" so the curly/straight apostrophe in
+        "today's" doesn't matter. Callers stop the whole session on it.
+        """
+        try:
+            return await self.page.get_by_text("Easy Apply limit", exact=False).count() > 0
+        except Exception:
+            return False
 
     async def _handle_login(self):
         get_creds = self.callbacks.get("get_credentials")
@@ -2671,12 +2690,9 @@ class EasyApplyFlow:
                     # LinkedIn caps daily Easy Apply submissions; past the cap the click
                     # opens a "You reached today's Easy Apply limit" dialog instead of
                     # the form. Not a job failure — tell the caller to stop the session.
-                    try:
-                        if await self.page.get_by_text("Easy Apply limit", exact=False).count() > 0:
-                            print("  [EasyApply] LinkedIn daily Easy Apply limit reached")
-                            return "limit_reached"
-                    except Exception:
-                        pass
+                    if await self._easy_apply_limit_reached():
+                        print("  [EasyApply] LinkedIn daily Easy Apply limit reached")
+                        return "limit_reached"
                     print("  [EasyApply] Modal never opened — treating as failed")
                     return "failed"
                 # Modal closed — check if application was submitted
