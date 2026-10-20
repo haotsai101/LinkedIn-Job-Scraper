@@ -2308,7 +2308,7 @@ class EasyApplyFlow:
         self._verbose_company = ""  # set by apply_jobs before run()
 
     async def run(self, job_url: str) -> str:
-        """Returns: 'applied' | 'expired' | 'already_applied' | 'skipped' | 'failed'"""
+        """Returns: 'applied' | 'expired' | 'already_applied' | 'skipped' | 'failed' | 'limit_reached'"""
         job_url = _clean_linkedin_url(job_url)
         try:
             await self.page.goto(job_url, wait_until="domcontentloaded", timeout=20000)
@@ -2668,6 +2668,15 @@ class EasyApplyFlow:
                     # The form never opened (no Next/Review/Submit was ever seen), so
                     # nothing was submitted — "modal closed" would be a false positive.
                     await self._verbose_screenshot(f"modal_never_opened_step{step_num + 1}")
+                    # LinkedIn caps daily Easy Apply submissions; past the cap the click
+                    # opens a "You reached today's Easy Apply limit" dialog instead of
+                    # the form. Not a job failure — tell the caller to stop the session.
+                    try:
+                        if await self.page.get_by_text("Easy Apply limit", exact=False).count() > 0:
+                            print("  [EasyApply] LinkedIn daily Easy Apply limit reached")
+                            return "limit_reached"
+                    except Exception:
+                        pass
                     print("  [EasyApply] Modal never opened — treating as failed")
                     return "failed"
                 # Modal closed — check if application was submitted

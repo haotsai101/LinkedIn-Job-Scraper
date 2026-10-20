@@ -1272,6 +1272,12 @@ async def run_session(
                     status = "failed"
                 browser_crashed |= getattr(flow, "_browser_crashed", False)
 
+                if status == "limit_reached":
+                    # Daily cap: leave this job (and the rest) pending for tomorrow.
+                    print("\n  [!] LinkedIn's daily Easy Apply limit reached — stopping; "
+                          "remaining jobs stay pending.")
+                    break
+
                 # Collect unanswered fields for profile improvement
                 for f in getattr(flow, "unanswered_fields", []):
                     if f not in all_unanswered_fields:
