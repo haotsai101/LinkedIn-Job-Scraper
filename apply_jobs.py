@@ -543,6 +543,9 @@ Be accurate and concise. Never fabricate information not in the user's profile."
         '"citizenship_required": true|false}}'
     )
 
+    _CITIZENSHIP_CUES = ("citizen", "clearance", "u.s. person", "us person", "itar",
+                         "polygraph", "secret", "national security", "export control")
+
     # Keyword patterns that unambiguously require US citizenship — checked before any LLM call
     _CITIZENSHIP_KEYWORDS = (
         "must be a u.s. citizen", "must be a us citizen",
@@ -623,6 +626,11 @@ Be accurate and concise. Never fabricate information not in the user's profile."
                 model=self._AGENT_MODEL, system=self._system, log_calls=False,
             )
         )
+        # The model sometimes flags citizenship on a posting that never mentions it
+        # (IFG "AI Data Engineer", 2026-10-07) — only trust it if the text has a cue.
+        if data.get("citizenship_required") and not any(
+                k in desc.lower() for k in self._CITIZENSHIP_CUES):
+            data = {**data, "citizenship_required": False}
         return self._finalize(title, "agent_sdk", self._AGENT_MODEL,
                               int((time.monotonic() - t0) * 1000), data)
 
@@ -1263,6 +1271,12 @@ async def run_session(
                         print(f"\n  [!] Error during apply: {exc}")
                     status = "failed"
                 browser_crashed |= getattr(flow, "_browser_crashed", False)
+
+                if status == "limit_reached":
+                    # Daily cap: leave this job (and the rest) pending for tomorrow.
+                    print("\n  [!] LinkedIn's daily Easy Apply limit reached — stopping; "
+                          "remaining jobs stay pending.")
+                    break
 
                 # Collect unanswered fields for profile improvement
                 for f in getattr(flow, "unanswered_fields", []):
