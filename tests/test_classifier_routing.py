@@ -132,7 +132,8 @@ def test_agent_sdk_hard_failure_propagates_but_agent_still_usable(agent, monkeyp
 def test_structured_response_parsed_into_tuple(agent, monkeypatch):
     _patch_agent_sdk(monkeypatch, {"relevant": True, "reason": "Great fit",
                                    "citizenship_required": False})
-    out = asyncio.run(agent.classify("SWE", "Candidates must hold US citizenship.", "SimpleOnsiteApply"))
+    out = asyncio.run(agent.classify(
+        "SWE", "Candidates must hold US citizenship.", "SimpleOnsiteApply"))
     assert out == (True, "Great fit", False)
 
 

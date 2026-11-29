@@ -43,6 +43,7 @@ analysis/
 # Generated / runtime output
 logs/
 application_log.json
+exported_jobs.json
 created_accounts.json
 llm_debug.jsonl*
 debug_screenshots/

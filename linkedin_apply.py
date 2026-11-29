@@ -1035,8 +1035,9 @@ _PROFILE_VALUE_RULES: list[_ProfileRule] = [
                  lambda lbl, kind, p: (
                      kind in _CHOICE_KINDS
                      and "citizen" not in str(p.get("work_authorization", "")).lower()
-                     and any(w in lbl for w in ("u.s. citizen", "us citizen", "united states citizen",
-                                                "citizen of the u", "are you a citizen"))),
+                     and any(w in lbl for w in (
+                         "u.s. citizen", "us citizen", "united states citizen",
+                         "citizen of the u", "are you a citizen"))),
                  _resolve_us_citizen),
     _ProfileRule("authorized_to_work",
                  _kw("authorized to work", "legally authorized", "legal right to work", "eligible to work"),
@@ -1784,8 +1785,8 @@ async def _ask_llm(model: str, profile: dict, field: dict) -> FieldAnswer:
             f"\nUser profile:\n{json.dumps(profile, indent=2)}\n\n"
             "Answer this single form field. "
             "If radio/select, reply with exactly one of the listed options — always pick one, never leave blank. "
-            + ("This is a select-ALL-that-apply checkbox group: reply with a comma-separated list of "
-               "the listed options verbatim, only those the profile truthfully supports. "
+            + ("This is a select-ALL-that-apply checkbox group: reply with a comma-separated "
+               "list of the listed options verbatim, only those the profile truthfully supports. "
                if _is_multi_select(field) else "")
             +
             "For Yes/No experience or skill questions, pick the truthful answer based on the profile, or 'No' as a safe default if unknown. "
@@ -2308,7 +2309,8 @@ class EasyApplyFlow:
         self._verbose_company = ""  # set by apply_jobs before run()
 
     async def run(self, job_url: str) -> str:
-        """Returns: 'applied' | 'expired' | 'already_applied' | 'skipped' | 'failed' | 'limit_reached'"""
+        """Returns: 'applied' | 'expired' | 'already_applied' | 'skipped' | 'failed'
+        | 'limit_reached'"""
         job_url = _clean_linkedin_url(job_url)
         try:
             await self.page.goto(job_url, wait_until="domcontentloaded", timeout=20000)

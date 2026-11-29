@@ -18,5 +18,7 @@ def test_us_citizen_question_is_not_answered_yes():
     p = {"work_authorization": "OPT"}
     q = "Are you a U.S. citizen and authorized to work in the United States?"
     assert _get_profile_value(p, q, "radio") == "No"
-    assert _get_profile_value(p, "Are you a US citizen or authorized to work in the US?", "radio") == "Yes"
-    assert _get_profile_value(p, "Are you legally authorized to work in the United States?", "radio") == "Yes"
+    q = "Are you a US citizen or authorized to work in the US?"
+    assert _get_profile_value(p, q, "radio") == "Yes"
+    q = "Are you legally authorized to work in the United States?"
+    assert _get_profile_value(p, q, "radio") == "Yes"

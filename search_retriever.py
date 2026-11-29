@@ -1,7 +1,7 @@
 """Phase 1 — Discovery. Thin wrapper over ``scripts.retrieval.run_search``.
 
-The retrieval loop itself lives in ``scripts/retrieval.py``. This script just parses args, opens the DB and
-calls it once — no ``while True``.
+The retrieval loop itself lives in ``scripts/retrieval.py``. This script just parses args,
+opens the DB and calls it once — no ``while True``.
 
     python search_retriever.py                 # stop at 100 new jobs (default)
     python search_retriever.py --target 250
