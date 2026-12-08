@@ -292,3 +292,42 @@ def test_never_opened_modal_is_not_reported_applied():
         return await flow._process_all_steps()
 
     assert asyncio.run(_with_flow(html, run)) == "failed"
+
+
+def _bare_group(n: int, question: str) -> str:
+    rows = "".join(
+        f'<div><div><div><input id="r{n}{i}" aria-label="{question}" type="radio" name="g{n}"'
+        f' style="width:0;height:0;margin:0;opacity:0"><label for="r{n}{i}"></label></div>'
+        f"<div><p>{text}</p></div></div></div>"
+        for i, text in enumerate(("Yes", "No"))
+    )
+    return f'<fieldset role="radiogroup"><div>{rows}</div></fieldset>'
+
+
+_BARE_HTML = (
+    "<html><body><main><div><h2>Apply to Atlas Search</h2>"
+    "<p>Are you comfortable commuting?*</p>"
+    + _bare_group(1, "Are you comfortable commuting to this job's location?")
+    + "<p>Are you comfortable working onsite?*</p>"
+    + _bare_group(2, "Are you comfortable working in an onsite setting?")
+    + "<footer><button>Back</button><button>Next</button></footer></div></main></body></html>"
+)
+
+
+def test_wrapperless_hidden_radios_scanned_and_filled():
+    """No role=radio wrapper, 0x0 input, empty label: question is the aria-label."""
+
+    async def run(flow):
+        radios = [f for f in await flow._collect_fields_playwright() if f["kind"] == "radio"]
+        ok = await linkedin_apply._fill_field(flow.page, radios[1], "No")
+        checked = await flow.page.locator("input[type=radio]").evaluate_all(
+            "rs => rs.map(r => r.checked)")
+        return radios, ok, checked
+
+    radios, ok, checked = asyncio.run(_with_flow(_BARE_HTML, run))
+    assert [(f["label"], f["options"]) for f in radios] == [
+        ("Are you comfortable commuting to this job's location?", ["Yes", "No"]),
+        ("Are you comfortable working in an onsite setting?", ["Yes", "No"]),
+    ]
+    assert ok is True
+    assert checked == [False, False, False, True]
