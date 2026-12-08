@@ -722,6 +722,17 @@ def _kw_kind(kinds: tuple, *words: str) -> Callable[[str, str, dict], bool]:
     return lambda lbl, kind, p: kind in kinds and any(w in lbl for w in words)
 
 
+def _resolve_us_citizen(lbl: str, kind: str, profile: dict) -> str:
+    """The applicant is not a US citizen (OPT). "Citizen *or* authorized/permanent
+    resident" is satisfied by work authorization; any other citizen question is No
+    — "citizen *and* authorized" answered Yes was a false claim (Genius Match,
+    2026-10-07)."""
+    if " or " in lbl and any(w in lbl for w in ("authorized", "authorised", "permanent",
+                                                  "green card", "eligible")):
+        return "Yes"
+    return "No"
+
+
 def _const(value: "str | None") -> Callable[[str, str, dict], "str | None"]:
     """Resolver: always return ``value``."""
     return lambda lbl, kind, p: value
@@ -1020,6 +1031,14 @@ _PROFILE_VALUE_RULES: list[_ProfileRule] = [
     _ProfileRule("sponsorship",
                  _kw("sponsor", "sponsorship", "visa support", "work visa"),
                  _resolve_sponsor),
+    _ProfileRule("us_citizen",
+                 lambda lbl, kind, p: (
+                     kind in _CHOICE_KINDS
+                     and "citizen" not in str(p.get("work_authorization", "")).lower()
+                     and any(w in lbl for w in (
+                         "u.s. citizen", "us citizen", "united states citizen",
+                         "citizen of the u", "are you a citizen"))),
+                 _resolve_us_citizen),
     _ProfileRule("authorized_to_work",
                  _kw("authorized to work", "legally authorized", "legal right to work", "eligible to work"),
                  _const("Yes")),
@@ -1766,6 +1785,10 @@ async def _ask_llm(model: str, profile: dict, field: dict) -> FieldAnswer:
             f"\nUser profile:\n{json.dumps(profile, indent=2)}\n\n"
             "Answer this single form field. "
             "If radio/select, reply with exactly one of the listed options — always pick one, never leave blank. "
+            + ("This is a select-ALL-that-apply checkbox group: reply with a comma-separated "
+               "list of the listed options verbatim, only those the profile truthfully supports. "
+               if _is_multi_select(field) else "")
+            +
             "For Yes/No experience or skill questions, pick the truthful answer based on the profile, or 'No' as a safe default if unknown. "
             "For ANY numeric/years/experience text field, always reply with a number — never leave blank. "
             "For a 'years of <skill>' or 'how many years' question, reply with just a number "
@@ -1851,6 +1874,26 @@ def _radio_option_index(value, options: list) -> int | None:
                  if v == str(o).lower() or v in str(o).lower()), None)
 
 
+_MULTI_SELECT_HINTS = ("select all", "all that apply", "all that are relevant", "check all",
+                       "choose all", "mark all", "all options", "all of the")
+
+
+def _is_multi_select(field: dict) -> bool:
+    """A checkbox-group whose question asks for several answers ("Select all that
+    apply"), as opposed to the pick-one groups the newer UI also renders."""
+    if field.get("kind") != "checkbox-group":
+        return False
+    label = f"{field.get('label', '')}".lower()
+    return any(h in label for h in _MULTI_SELECT_HINTS)
+
+
+def _multi_option_indices(value, options: list) -> list[int]:
+    """Indices of the options a comma-separated multi-select answer names (exact,
+    case-insensitive; an unknown part is ignored)."""
+    wanted = {p.strip().lower() for p in str(value).split(",") if p.strip()}
+    return [i for i, o in enumerate(options) if str(o).strip().lower() in wanted]
+
+
 async def _resolve_field_value(
     store: AnswerStore | None, profile: dict, field: dict, model: str, company: str = "",
 ) -> tuple[str | None, str | None]:
@@ -1882,7 +1925,10 @@ async def _resolve_field_value(
     # rule answering a Yes/No radio with "Utah" / "United States" / "120000"
     # clicked nothing, so the step never advanced (5 auto-fails, 2026-10-05).
     if value is not None and kind in ("radio", "checkbox-group") and options:
-        if _radio_option_index(value, options) is None:
+        if _is_multi_select(field):
+            if not _multi_option_indices(value, options):
+                value = None
+        elif _radio_option_index(value, options) is None:
             value = None
     if value is not None:
         if store is not None and label:
@@ -2206,6 +2252,18 @@ async def _fill_field(page: Page, field: dict, value: str):
             # Pick-one: tick only the option the answer names, never the others.
             options = field.get("options", [])
             option_ids = field.get("option_ids", [])
+            if _is_multi_select(field):
+                # "Select all that apply": tick every option the answer lists
+                # (Cedar's required languages group stayed empty 2026-10-07).
+                idxs = [i for i in _multi_option_indices(value, options)
+                        if i < len(option_ids) and option_ids[i]]
+                if not idxs:
+                    return False
+                ok = True
+                for i in idxs:
+                    ok = await _click_checkbox_wrapper(
+                        page.locator(f'#{_css_id(option_ids[i])}').first) and ok
+                return ok
             matched = _radio_option_index(value, options)
             if matched is None or matched >= len(option_ids) or not option_ids[matched]:
                 return False
@@ -2251,7 +2309,8 @@ class EasyApplyFlow:
         self._verbose_company = ""  # set by apply_jobs before run()
 
     async def run(self, job_url: str) -> str:
-        """Returns: 'applied' | 'expired' | 'already_applied' | 'skipped' | 'failed'"""
+        """Returns: 'applied' | 'expired' | 'already_applied' | 'skipped' | 'failed'
+        | 'limit_reached'"""
         job_url = _clean_linkedin_url(job_url)
         try:
             await self.page.goto(job_url, wait_until="domcontentloaded", timeout=20000)
@@ -2278,7 +2337,26 @@ class EasyApplyFlow:
         if apply_kind != "easy":
             return "no_easy_apply"
 
+        # Past the daily cap the click opens the limit dialog instead of the form.
+        # Check now, before the step loop touches the page — it would otherwise type
+        # into LinkedIn's search box, navigate away, and lose the dialog.
+        await asyncio.sleep(1.5)
+        if await self._easy_apply_limit_reached():
+            print("  [EasyApply] LinkedIn daily Easy Apply limit reached")
+            return "limit_reached"
+
         return await self._process_all_steps()
+
+    async def _easy_apply_limit_reached(self) -> bool:
+        """True when LinkedIn shows its "You reached today's Easy Apply limit" dialog.
+
+        Matches on "Easy Apply limit" so the curly/straight apostrophe in
+        "today's" doesn't matter. Callers stop the whole session on it.
+        """
+        try:
+            return await self.page.get_by_text("Easy Apply limit", exact=False).count() > 0
+        except Exception:
+            return False
 
     async def _handle_login(self):
         get_creds = self.callbacks.get("get_credentials")
@@ -2495,6 +2573,7 @@ class EasyApplyFlow:
     async def _process_all_steps(self) -> str:
         click_failures = 0
         filled_labels: set[str] = set()  # track labels filled this session to avoid re-filling tag inputs
+        nav_seen = False  # a Submit/Review/Next button was ever clicked or found
 
         for step_num in range(25):
             await asyncio.sleep(1.5)
@@ -2506,6 +2585,7 @@ class EasyApplyFlow:
             submit = self.page.locator(self._SUBMIT_SELECTOR).first
             if await submit.count() > 0:
                 print(f"  [EasyApply] Step {step_num + 1}: Submit button found")
+                nav_seen = True
                 return await self._handle_submit()
 
             # Newer UI labels this button just "Review" (no aria-label). _tag_modal()
@@ -2515,6 +2595,7 @@ class EasyApplyFlow:
                 '[data-easyapply-nav="review"]'
             ).first
             if await review.count() > 0:
+                nav_seen = True
                 before = await self._get_modal_text()
                 print(f"  [EasyApply] Step {step_num + 1}: Review button — clicking")
                 await review.click()
@@ -2543,6 +2624,7 @@ class EasyApplyFlow:
                 '[aria-label*="Continue to next step"], button:has-text("Next")'
             ).first
             if await next_btn.count() > 0:
+                nav_seen = True
                 before = await self._get_modal_text()
                 print(f"  [EasyApply] Step {step_num + 1}: Next button — clicking")
                 await next_btn.click()
@@ -2603,6 +2685,18 @@ class EasyApplyFlow:
 
             # No recognized button found
             if not await self._is_modal_open():
+                if not nav_seen:
+                    # The form never opened (no Next/Review/Submit was ever seen), so
+                    # nothing was submitted — "modal closed" would be a false positive.
+                    await self._verbose_screenshot(f"modal_never_opened_step{step_num + 1}")
+                    # LinkedIn caps daily Easy Apply submissions; past the cap the click
+                    # opens a "You reached today's Easy Apply limit" dialog instead of
+                    # the form. Not a job failure — tell the caller to stop the session.
+                    if await self._easy_apply_limit_reached():
+                        print("  [EasyApply] LinkedIn daily Easy Apply limit reached")
+                        return "limit_reached"
+                    print("  [EasyApply] Modal never opened — treating as failed")
+                    return "failed"
                 # Modal closed — check if application was submitted
                 confirmed, msg = await self._check_submission_result()
                 if confirmed:
