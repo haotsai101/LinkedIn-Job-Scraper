@@ -69,7 +69,7 @@ before the ticket is closed. One feature branch + PR per ticket.
 
 ### Autonomous apply agent (`apply_jobs.py`, `linkedin_apply.py`)
 
-Reads jobs where `scraped=1 AND applied IS NULL` (filtered to remote/Utah). For each job:
+Reads jobs where `scraped=1 AND applied IS NULL` (filtered to remote/Utah/Seattle; pending jobs outside that are marked skipped). For each job:
 1. **LLM classifier** (`JobAgent`) decides relevance via the Claude Agent SDK — for every `application_type` (T38).
 2. **Playwright browser** logs into LinkedIn and runs `EasyApplyFlow` — LinkedIn's native in-modal multi-step form (`SimpleOnsiteApply`, `ComplexOnsiteApply`).
 3. `jobs.applied` is set to: `1`=applied, `-1`=skipped/irrelevant, `-2`=auto-failed, `-3`=blocked (un-automatable ATS / login wall — needs a human, not in the `--reset-failed` retry pool).
@@ -84,7 +84,7 @@ Single database file. Key `jobs` columns:
 - `scraped`: 0 = discovered only, >0 = fully enriched
 - `applied`: NULL = pending, 1 = applied, -1 = skipped, -2 = auto-failed, -3 = blocked (needs a human; excluded from `--reset-failed`)
 - `application_type`: `SimpleOnsiteApply`, `ComplexOnsiteApply`, `OffsiteApply`
-- `remote_allowed`, `location`: used to filter apply candidates (remote or Utah)
+- `remote_allowed`, `location`: used to filter apply candidates (remote, Utah or Seattle)
 
 **Schema is self-updating (T19).** Every process that opens the DB —
 `search_retriever.py`, `details_retriever.py`, and

@@ -356,3 +356,23 @@ def test_migration_002_backfill_and_idempotency(tmp_path):
     seeded = conn.execute("SELECT COUNT(*) FROM blocked_entities").fetchone()[0]
     assert seeded >= 5
     conn.close()
+
+
+@pytest.mark.parametrize("location, eligible", [
+    ("Lehi, UT", True),
+    ("Utah, United States", True),
+    ("Salt Lake City Metropolitan Area", True),
+    ("Seattle, WA", True),
+    ("Greater Seattle Area", True),
+    ("Bellevue, WA (On-site)", True),
+    ("Washington, United States", True),
+    ("Washington, DC", False),
+    ("Waukesha, WI", False),
+    ("Austin, TX", False),
+])
+def test_location_filter_and_auto_skip_agree(conn, location, eligible):
+    _add_job(conn, 1, remote_allowed=0, location=location)
+    conn.commit()
+    cur = conn.cursor()
+    assert bool(apply_jobs.get_pending_jobs(cur)) is eligible
+    assert apply_jobs.skip_ineligible_jobs(conn, cur) == (0 if eligible else 1)
