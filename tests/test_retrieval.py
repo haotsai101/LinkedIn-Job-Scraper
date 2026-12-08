@@ -264,7 +264,8 @@ def test_search_url_sends_geo_as_location_union(monkeypatch):
     """A bare top-level ``geoId:`` is ignored by Voyager (falls back to all-US);
     it must be sent as ``locationUnion:(geoId:…)``."""
     from scripts import fetch
-    monkeypatch.setattr(fetch.JobSearchRetriever, "_init_accounts", lambda self, m: setattr(self, "sessions", []))
+    monkeypatch.setattr(fetch.JobSearchRetriever, "_init_accounts",
+                        lambda self, m: setattr(self, "sessions", []))
     r = fetch.JobSearchRetriever(keywords="swe", count=25, geo_id="104102239")
     url = r.job_search_link_template
     assert "locationUnion:(geoId:104102239)" in url
