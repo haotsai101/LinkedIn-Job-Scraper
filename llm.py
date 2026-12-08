@@ -6,7 +6,7 @@ OpenAI-compatible endpoint for this path (see
 ``config.get_llm_config("guided_apply")`` — ``api_key`` / ``base_url`` are
 ``None`` by design).
 
-Entry points, deliberately different tools for different jobs:
+Entry points:
 
 * :func:`query_json` — a **fresh, fully isolated session per call**, built on the
   Agent SDK's one-shot ``query()`` function. Structured (JSON-schema) output.
@@ -20,13 +20,9 @@ Entry points, deliberately different tools for different jobs:
   conversation to add — only redundant history, latency, and subscription
   usage burn.
 
-* :class:`ClaudeSession` — **one persistent ``ClaudeSDKClient``** (hence one
-  ``claude`` subprocess) reused across calls that genuinely need shared
-  conversation history. **Currently unused** — every call site turned out to be
-  self-contained (see #560 note below for why per-``session_id`` isolation on
-  one client is not an option). Kept because it is the right tool if a truly
-  incremental call site ever appears; do not route self-contained prompts
-  through it.
+There is deliberately no persistent ``ClaudeSDKClient`` wrapper: every call site
+is self-contained, and per-``session_id`` isolation on one client is not an
+option (see the #560 note below).
 
 The ``claude_agent_sdk`` package is imported **lazily** inside each entry point
 so that ``import llm`` (hence ``import apply_jobs``) succeeds where the SDK is
@@ -50,7 +46,6 @@ from datetime import UTC, datetime
 from typing import Any
 
 from common import extract_json_object, write_llm_log
-from config import get_llm_config
 
 _SDK_MISSING_HINT = (
     "claude-agent-sdk is not installed / importable. Install it "
@@ -170,8 +165,8 @@ async def query_json(
     prompt from a previous call is visible to this one. That is a hard
     requirement for the job classifier — each posting must be judged on its own.
 
-    Do **not** "optimize" this onto :class:`ClaudeSession`. A fresh ``session_id``
-    on one persistent client does not isolate context (issue #560:
+    Do **not** "optimize" this onto a persistent ``ClaudeSDKClient``. A fresh
+    ``session_id`` on one persistent client does not isolate context (issue #560:
     https://github.com/anthropics/claude-agent-sdk-python/issues/560). The
     per-call subprocess spawn (~300 ms) is negligible next to the model
     round-trip, and the classifier already runs sequentially with a 1 s sleep
@@ -293,136 +288,3 @@ async def query(
             "result": text,
         })
     return text
-
-
-# ── persistent session (kept for a future genuinely-incremental call site) ───
-
-class ClaudeSession:
-    """A persistent Claude Agent SDK conversation.
-
-    One ``ClaudeSDKClient`` (hence one ``claude`` subprocess) is created on the
-    first call and reused for every subsequent :meth:`ask` / :meth:`ask_json`.
-    **All calls on a session share conversation history** — that is the point:
-    this is for a single multi-step task driven as one conversation (the T14b
-    offsite form-filling agent).
-
-    It is therefore the wrong tool for independent per-item work such as job
-    classification: a fresh ``session_id`` per call would *not* give you
-    isolation (issue #560). Use :func:`query_json` / the one-shot ``query()``
-    for that.
-
-    One model per session. ``ClaudeSDKClient`` exposes ``set_model()`` and
-    :meth:`ask` uses it best-effort when ``model=`` differs, but a caller that
-    needs two models should hold two sessions.
-    """
-
-    def __init__(
-        self,
-        *,
-        model: str | None = None,
-        system: str | None = None,
-        output_schema: dict | None = None,
-        log_type: str = "agent",
-        log_calls: bool = True,
-    ) -> None:
-        self._model = model or get_llm_config("guided_apply").model
-        self._system = system
-        self._output_schema = output_schema
-        self._log_type = log_type
-        self._log_calls = log_calls
-        self._client: Any = None
-        self._sdk: Any = None
-        self._current_model = self._model
-
-    async def _ensure_client(self) -> Any:
-        if self._client is not None:
-            return self._client
-        sdk = _import_sdk()
-        self._sdk = sdk
-        opts: dict[str, Any] = {
-            "model": self._model,
-            "system_prompt": self._system,
-            "allowed_tools": [],
-            "setting_sources": [],
-            # deny (not bypass) — see query_json. No-hang without opening the gate.
-            "permission_mode": "dontAsk",
-        }
-        if self._output_schema is not None:
-            opts["output_format"] = {
-                "type": "json_schema", "schema": self._output_schema,
-            }
-        try:
-            client = sdk.ClaudeSDKClient(options=sdk.ClaudeAgentOptions(**opts))
-            await client.connect()
-        except ClaudeAgentSDKError:
-            raise
-        except Exception as exc:
-            raise ClaudeAgentSDKError(
-                f"failed to start Claude Agent SDK session: {exc}"
-            ) from exc
-        self._client = client
-        return client
-
-    async def aclose(self) -> None:
-        """Disconnect the client / kill the ``claude`` subprocess. Best-effort
-        and idempotent — safe to call from a ``finally`` even if never used."""
-        if self._client is not None:
-            try:
-                await self._client.disconnect()
-            except Exception:
-                pass
-            self._client = None
-
-    async def ask(self, prompt: str, *, system: str | None = None,
-                  model: str | None = None) -> str:
-        """Send one prompt, return the assistant's text reply."""
-        text, _ = await self._run(prompt, system=system, model=model, schema=None)
-        return text
-
-    async def ask_json(self, prompt: str, schema: dict, *,
-                       system: str | None = None,
-                       model: str | None = None) -> dict:
-        """Send one prompt and return a parsed JSON object."""
-        text, structured = await self._run(
-            prompt, system=system, model=model, schema=schema
-        )
-        return structured if isinstance(structured, dict) else _parse_json_object(text)
-
-    async def _run(self, prompt: str, *, system: str | None,
-                   model: str | None, schema: dict | None) -> tuple[str, Any]:
-        client = await self._ensure_client()
-
-        want_model = model or self._model
-        if want_model != self._current_model:
-            try:
-                await client.set_model(want_model)
-                self._current_model = want_model
-            except Exception:
-                pass  # best-effort; session default still applies
-
-        full_prompt = prompt if system is None else f"{system}\n\n{prompt}"
-        if schema is not None:
-            full_prompt += _JSON_INSTRUCTION + json.dumps(schema)
-
-        t0 = time.monotonic()
-        try:
-            await client.query(full_prompt)
-            text, structured, err = await _consume(client.receive_response())
-        except ClaudeAgentSDKError:
-            raise
-        except Exception as exc:
-            raise ClaudeAgentSDKError(f"Agent SDK call failed: {exc}") from exc
-        duration_ms = int((time.monotonic() - t0) * 1000)
-
-        if err is not None:
-            raise ClaudeAgentSDKError(f"Agent SDK returned an error result: {err}")
-
-        if self._log_calls:
-            write_llm_log({
-                "ts": datetime.now(UTC).isoformat(),
-                "type": self._log_type,
-                "model": self._current_model,
-                "duration_ms": duration_ms,
-                "result": structured if isinstance(structured, dict) else text,
-            })
-        return text, structured

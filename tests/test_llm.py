@@ -4,12 +4,11 @@ The real ``claude_agent_sdk`` package is never imported: every test injects a
 fake module into ``sys.modules`` before the lazy import inside ``llm``. No
 network, no ``claude`` CLI.
 
-Two entry points under test:
-  * ``llm.query_json`` — one-shot, isolated-per-call (the classifier). Mocks
-    ``claude_agent_sdk.query`` (the module-level function), NOT a persistent
-    client — see issue #560.
-  * ``llm.ClaudeSession`` — persistent client (T14b browser agent). Mocks
-    ``ClaudeSDKClient``.
+Two entry points under test, ``llm.query_json`` (the classifier) and
+``llm.query`` (free text). Both are one-shot, isolated-per-call: they mock
+``claude_agent_sdk.query`` (the module-level function), NOT a persistent
+client — see issue #560. The fake ``ClaudeSDKClient`` only records
+construction, so tests can assert it is never used.
 """
 
 from __future__ import annotations
@@ -24,7 +23,7 @@ import llm
 
 
 def _make_fake_sdk(*, result=None, structured=None, is_error=False, subtype=None,
-                   errors=None, text_blocks=None, connect_exc=None, query_exc=None,
+                   errors=None, text_blocks=None, query_exc=None,
                    query_delay=0.0):
     """Build a stand-in ``claude_agent_sdk`` module.
 
@@ -72,29 +71,7 @@ def _make_fake_sdk(*, result=None, structured=None, is_error=False, subtype=None
         created: list = []
 
         def __init__(self, options=None):
-            self.options = options
-            self.connect_calls = 0
-            self.disconnect_calls = 0
-            self.queries: list = []
             ClaudeSDKClient.created.append(self)
-
-        async def connect(self):
-            self.connect_calls += 1
-            if connect_exc is not None:
-                raise connect_exc
-
-        async def disconnect(self):
-            self.disconnect_calls += 1
-
-        async def set_model(self, model):
-            pass
-
-        async def query(self, prompt):
-            self.queries.append(prompt)
-
-        async def receive_response(self):
-            for msg in _messages():
-                yield msg
 
     mod.ClaudeAgentOptions = ClaudeAgentOptions
     mod.ClaudeSDKClient = ClaudeSDKClient
@@ -335,124 +312,3 @@ def test_query_no_log_by_default(monkeypatch):
     monkeypatch.setattr(llm, "write_llm_log", logged.append)
     asyncio.run(llm.query("q", model="m"))
     assert logged == []
-
-
-# ── ClaudeSession (persistent — kept, currently unused) ─────────────────────
-
-def test_session_reuses_one_client_across_calls(monkeypatch):
-    fake = _make_fake_sdk(result="ok")
-    _install(monkeypatch, fake)
-    session = llm.ClaudeSession(model="claude-sonnet-5", log_calls=False)
-
-    async def _twice():
-        await session.ask("one")
-        await session.ask("two")
-
-    asyncio.run(_twice())
-    assert len(fake.ClaudeSDKClient.created) == 1
-    client = fake.ClaudeSDKClient.created[0]
-    assert client.connect_calls == 1
-    assert client.queries == ["one", "two"]
-
-
-def test_session_ask_json_structured(monkeypatch):
-    fake = _make_fake_sdk(structured={"k": "v"})
-    _install(monkeypatch, fake)
-    session = llm.ClaudeSession(model="claude-sonnet-5", log_calls=False)
-    assert asyncio.run(session.ask_json("q", {"type": "object"})) == {"k": "v"}
-
-
-def test_session_connect_failure_wrapped(monkeypatch):
-    fake = _make_fake_sdk(connect_exc=RuntimeError("transport boom"))
-    _install(monkeypatch, fake)
-    session = llm.ClaudeSession(model="claude-sonnet-5", log_calls=False)
-    with pytest.raises(llm.ClaudeAgentSDKError):
-        asyncio.run(session.ask("hi"))
-
-
-def test_session_error_result_wrapped(monkeypatch):
-    fake = _make_fake_sdk(result="quota exceeded", is_error=True)
-    _install(monkeypatch, fake)
-    session = llm.ClaudeSession(model="claude-sonnet-5", log_calls=False)
-    with pytest.raises(llm.ClaudeAgentSDKError):
-        asyncio.run(session.ask("hi"))
-
-
-def test_session_missing_sdk_package(monkeypatch):
-    monkeypatch.setitem(sys.modules, "claude_agent_sdk", None)
-    session = llm.ClaudeSession(model="claude-sonnet-5", log_calls=False)
-    with pytest.raises(llm.ClaudeAgentSDKError) as excinfo:
-        asyncio.run(session.ask("hi"))
-    assert "claude-agent-sdk" in str(excinfo.value)
-
-
-def test_session_logs_when_enabled(monkeypatch):
-    fake = _make_fake_sdk(result="hi", structured={"k": "v"})
-    _install(monkeypatch, fake)
-    logged: list = []
-    monkeypatch.setattr(llm, "write_llm_log", logged.append)
-    session = llm.ClaudeSession(model="claude-sonnet-5", log_type="agent")
-    asyncio.run(session.ask("hi"))
-    assert len(logged) == 1
-    assert logged[0]["type"] == "agent"
-    assert logged[0]["result"] == {"k": "v"}
-
-
-def test_session_aclose_safe_before_use(monkeypatch):
-    fake = _make_fake_sdk(result="hi")
-    _install(monkeypatch, fake)
-    session = llm.ClaudeSession(model="claude-sonnet-5", log_calls=False)
-    asyncio.run(session.aclose())
-    assert fake.ClaudeSDKClient.created == []
-
-
-def test_session_reuses_one_client_across_many_calls(monkeypatch):
-    """The abstraction that would matter for a genuinely incremental call
-    site: N asks, one subprocess."""
-    fake = _make_fake_sdk(result="ok")
-    _install(monkeypatch, fake)
-    session = llm.ClaudeSession(model="claude-sonnet-5", log_calls=False)
-
-    async def _many():
-        for i in range(5):
-            await session.ask(f"q{i}")
-
-    asyncio.run(_many())
-    assert len(fake.ClaudeSDKClient.created) == 1
-    assert fake.ClaudeSDKClient.created[0].queries == [f"q{i}" for i in range(5)]
-
-
-def test_session_aclose_idempotent_after_use(monkeypatch):
-    """Two aclose() calls after use disconnect the subprocess exactly once —
-    flows call it from a ``finally`` that can run after run() already closed."""
-    fake = _make_fake_sdk(result="hi")
-    _install(monkeypatch, fake)
-    session = llm.ClaudeSession(model="claude-sonnet-5", log_calls=False)
-
-    async def _go():
-        await session.ask("one")
-        await session.aclose()
-        await session.aclose()
-
-    asyncio.run(_go())
-    assert fake.ClaudeSDKClient.created[0].disconnect_calls == 1
-
-
-def test_session_aclose_swallows_disconnect_error(monkeypatch):
-    """aclose() must return (not raise / not hang) even if the underlying
-    disconnect blows up — it runs from callers' cleanup paths."""
-    fake = _make_fake_sdk(result="hi")
-
-    async def _boom(self):
-        raise RuntimeError("subprocess already dead")
-
-    fake.ClaudeSDKClient.disconnect = _boom
-    _install(monkeypatch, fake)
-    session = llm.ClaudeSession(model="claude-sonnet-5", log_calls=False)
-
-    async def _go():
-        await session.ask("one")
-        await session.aclose()
-
-    asyncio.run(asyncio.wait_for(_go(), timeout=5))
-    assert session._client is None
