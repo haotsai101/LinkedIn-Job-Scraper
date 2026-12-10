@@ -743,6 +743,22 @@ def load_session_blocked_domains(cursor) -> set[str]:
     return domains
 
 
+# Locations worth applying to, mirroring the scraper's Utah + Seattle searches.
+# Shared by the candidate query and the bulk auto-skip so they cannot drift.
+_ELIGIBLE_LOCATION_SQL = (
+    "("
+    "LOWER(COALESCE(location, '')) LIKE '%remote%' "
+    "OR LOWER(COALESCE(location, '')) LIKE '%utah%' "
+    "OR LOWER(COALESCE(location, '')) LIKE '%, ut%' "
+    "OR LOWER(COALESCE(location, '')) LIKE '%salt lake%' "
+    "OR LOWER(COALESCE(location, '')) LIKE '%seattle%' "
+    "OR LOWER(COALESCE(location, '')) LIKE '%, wa' "
+    "OR LOWER(COALESCE(location, '')) LIKE '%, wa %' "
+    "OR LOWER(COALESCE(location, '')) LIKE '%washington, united states%'"
+    ")"
+)
+
+
 def get_pending_jobs(cursor, limit=None, apply_type=None, include_failed=False):
     """Return pending apply candidates, newest first.
 
@@ -789,12 +805,7 @@ def get_pending_jobs(cursor, limit=None, apply_type=None, include_failed=False):
         "LEFT JOIN companies c ON j.company_id = c.company_id "
         "WHERE j.scraped > 0 "
         "  AND " + applied_clause + " "
-        "  AND ( "
-        "      j.remote_allowed = 1 "
-        "      OR LOWER(j.location) LIKE '%remote%' "
-        "      OR LOWER(j.location) LIKE '%utah%' "
-        "      OR LOWER(j.location) LIKE '%, ut%' "
-        "  )"
+        "  AND (j.remote_allowed = 1 OR " + _ELIGIBLE_LOCATION_SQL + ")"
         + type_clause +
         "  AND NOT EXISTS ( "
         "      SELECT 1 FROM blocked_entities be "
@@ -830,17 +841,13 @@ def mark_job(conn, cursor, job_id: int, status: int):
 
 
 def skip_ineligible_jobs(conn, cursor) -> int:
-    """Mark all pending scraped jobs that are not remote/Utah as skipped. Returns count."""
-    cursor.execute("""
-        UPDATE jobs
-        SET applied = -1, applied_at = ?
-        WHERE scraped > 0
-          AND applied IS NULL
-          AND remote_allowed IS NOT 1
-          AND LOWER(COALESCE(location, '')) NOT LIKE '%remote%'
-          AND LOWER(COALESCE(location, '')) NOT LIKE '%utah%'
-          AND LOWER(COALESCE(location, '')) NOT LIKE '%, ut%'
-    """, (int(time.time()),))
+    """Mark pending scraped jobs outside remote/Utah/Seattle as skipped. Returns count."""
+    cursor.execute(
+        "UPDATE jobs SET applied = -1, applied_at = ? "
+        "WHERE scraped > 0 AND applied IS NULL AND remote_allowed IS NOT 1 "
+        "  AND NOT " + _ELIGIBLE_LOCATION_SQL,
+        (int(time.time()),),
+    )
     conn.commit()
     return cursor.rowcount
 
@@ -1560,7 +1567,7 @@ def main():
 
     ineligible = skip_ineligible_jobs(conn, cursor)
     if ineligible:
-        print(f"  Auto-skipped {ineligible} job(s) not matching remote/Utah criteria.")
+        print(f"  Auto-skipped {ineligible} job(s) not matching remote/Utah/Seattle criteria.")
 
     jobs  = get_pending_jobs(cursor, limit=args.limit, apply_type=args.type, include_failed=not args.auto)
     total = len(jobs)
