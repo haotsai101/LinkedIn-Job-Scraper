@@ -2166,6 +2166,23 @@ async def _fill_field(page: Page, field: dict, value: str):
                             return False
                         await asyncio.sleep(0.35)
                     return await _wrapper_selected()
+                if not await radio_loc.is_visible():
+                    # No wrapper either: the native input is 0x0 behind a drawn
+                    # circle, so a Playwright click on it just times out. Click it
+                    # in the DOM (fires React's onChange) and re-resolve by the
+                    # question in case selecting re-rendered the group.
+                    question = field.get("label", "")
+                    target = page.get_by_role("radio", name=question, exact=True)
+                    if question and await target.count() == len(options):
+                        target = target.nth(matched)
+                    else:
+                        target = radio_loc
+                    try:
+                        await target.evaluate("el => el.click()", timeout=3000)
+                        await asyncio.sleep(0.35)  # wait for React reconciliation
+                        return await target.is_checked(timeout=3000)
+                    except Exception:
+                        return False
                 await radio_loc.click()
                 # Playwright's native .click() fires a DOM event that LinkedIn's React
                 # controlled components ignore (onChange never fires), so the selection
@@ -2966,16 +2983,30 @@ class EasyApplyFlow:
                 var w0 = wrapOf(el);
                 groupLabel = (w0 && w0.getAttribute('aria-label')) || '';
             }
+            var radios = root.querySelectorAll('input[type="radio"][name="' + grpName + '"]');
+            // Wrapper-less variant: every input carries the question as its aria-label.
+            var aria = el.getAttribute('aria-label') || '';
+            if (!groupLabel && radios.length > 1 && Array.from(radios).every(function(r) {
+                    return r.getAttribute('aria-label') === aria; })) {
+                groupLabel = aria;
+            }
             if (!groupLabel && fieldset && fieldset.previousElementSibling) {
                 groupLabel = fieldset.previousElementSibling.textContent.trim();
             }
             if (!groupLabel) groupLabel = grpName;
-            var radios = root.querySelectorAll('input[type="radio"][name="' + grpName + '"]');
+            // Text of the largest ancestor holding only this radio (its option row).
+            var rowText = function(r) {
+                var row = r;
+                while (row.parentElement && row.parentElement.querySelectorAll(
+                        'input[type="radio"]').length === 1) row = row.parentElement;
+                return row.textContent.trim();
+            };
             var opts = [], optIds = [], current = '';
             radios.forEach(function(r) {
                 var l = r.id ? root.querySelector('label[for="' + r.id + '"]') : null;
                 var w = wrapOf(r);
-                var text = (l && l.textContent.trim()) || (w && w.textContent.trim()) || r.value;
+                var text = (l && l.textContent.trim()) || (w && w.textContent.trim())
+                           || rowText(r) || r.value;
                 opts.push(text);
                 optIds.push(r.id || '');
                 if (!current && (r.checked || (w && w.getAttribute('aria-checked') === 'true'))) {
@@ -2992,8 +3023,10 @@ class EasyApplyFlow:
             try:
                 if not await el.is_visible():
                     # A hidden native input is fine when its clickable role=radio
-                    # wrapper is on screen (LinkedIn's newer screening-question UI).
-                    _wrap = el.locator('xpath=ancestor::*[@role="radio"][1]')
+                    # wrapper, or its radio group, is on screen (LinkedIn's newer
+                    # screening-question UIs).
+                    _wrap = el.locator('xpath=ancestor::*[@role="radio" or '
+                                       '@role="radiogroup" or self::fieldset][1]')
                     if not (await _wrap.count() > 0 and await _wrap.is_visible()):
                         if self.verbose:
                             print(f"  [verbose] radio #{i} skipped: not visible "
